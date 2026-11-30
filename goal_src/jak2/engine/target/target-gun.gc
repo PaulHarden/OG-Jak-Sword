@@ -1092,6 +1092,8 @@
 
 (defun target-gun-marking-menu ((arg0 target))
   (when (and (not (paused?))
+             (not (and (cpad-hold? (-> arg0 control cpad number) l1)
+                       (cpad-pressed? (-> arg0 control cpad number) up down)))
              (not (and (focus-test? arg0 dark) (nonzero? (-> arg0 darkjak))))
              (not (logtest? (-> arg0 focus-status) (focus-status grabbed)))
              )

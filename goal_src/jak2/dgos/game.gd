@@ -472,6 +472,8 @@
   "cty-guard-turret-button.o"
   "entity-debug.o" ;; added
   "mod-settings.o" ;; added ;;mod-base-change
+  "sword-ag.go" ;; custom sword art group
+  "sword-sheath-ag.go" ;; custom sword sheath art group
   "mod-common-functions.o" ;; added
   "orb-placer.o"  ;; added
   "mod-custom-code.o" ;; added

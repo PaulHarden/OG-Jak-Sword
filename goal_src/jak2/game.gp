@@ -91,6 +91,10 @@
   )
 (hash-table-set! *file-entry-map* "dir-tpages.go" #f)
 
+;; Custom actor: skip the default raw_obj copy rule; build-actor supplies it.
+(hash-table-set! *file-entry-map* "sword-ag.go" #f)
+(hash-table-set! *file-entry-map* "sword-sheath-ag.go" #f)
+
 (cgo-file "game.gd" '("$OUT/obj/gcommon.o" "$OUT/obj/gstate.o" "$OUT/obj/gstring.o" "$OUT/obj/gkernel.o"))
 
 ;; note: some of these dependencies are slightly wrong because cgo-file doesn't really handle
@@ -324,6 +328,10 @@
 ;; - joint-channel: how many joint channels the actor should have. defaults to 6.
 ;; more complicated actors like jak that make a lot of use of animation blending can have 24+ channels.
 (build-actor "test-actor" :force-run #t :gen-mesh #t)
+
+;; Hand-held sword: art group; mesh data comes from models/common.
+(build-actor "sword" :gen-mesh #f)
+(build-actor "sword-sheath" :gen-mesh #f)
 
 ;;;;;;;;;;;;;;;;;;;;;
 ;; ANIMATIONS

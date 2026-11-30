@@ -363,3 +363,259 @@ if the result of rand-vu-int-range is 1, then DANCE! if it is not 1, then Don't 
     (spawn-skill vec amount bob?)
     )
   )
+
+#| SWORD MOD
+The sword follows sk_rhand. Change *jak2-sword-joint-name* to "gun" only if
+you deliberately want the animated gun attachment/holster joint instead.
+Do not use control.rhand-cspace as a replacement: this source points that
+cache at node 55, while sk_rhand is node 22 on the normal Jak 2 rig.
+R3 + Up equips; R3 + Down removes the prop.
+|#
+
+;; Begin Jak 2 sword attachment definitions.
+;;-*-Lisp-*-
+(in-package goal)
+(require "engine/common_objs/generic-obs.gc")
+(require "engine/target/target-h.gc")
+(require "engine/target/gun/gun-h.gc")
+
+;; This registers the custom asset; manipy supplies the drawable process.
+;; Bounds are a radius in game meters around the grip. Increase for a
+;; sword longer than two game meters to avoid premature culling.
+(def-actor sword
+  :bounds (0 0 0 2)
+  :texture-level 6
+  :origin-joint-index 3
+  :light-index 30)
+
+(def-actor sword-sheath
+  :bounds (0 0 0 2)
+  :texture-level 6
+  :origin-joint-index 3
+  :light-index 30)
+
+(define *jak2-sword-handle* (the-as handle #f))
+(define *jak2-sword-visible?* #t)
+(define *jak2-sword-joint-name* "sk_rhand")
+(define *jak2-sword-initialized-pid* 0)
+(define *jak2-sword-r3-armed?* #f)
+(define *jak2-sword-r3-used?* #f)
+(define *jak2-sword-pov-request?* #f)
+
+;; Temporarily suppress the sword's drawing while a vanilla gun is in use.
+;; This does not change the requested visibility or disable gun gameplay.
+(define *jak2-sword-hide-while-using-gun?* #f)
+
+;; Grip-local offset, initially identity. Edit this matrix in GOAL if the
+;; asset needs a position/orientation correction relative to the hand.
+(define *jak2-sword-grip-matrix*
+  (let ((grip (new 'static 'matrix))
+        (forward (new 'stack-no-clear 'matrix))
+        (roll (new 'stack-no-clear 'matrix)))
+    (matrix-rotate-x! forward (degrees 90))
+    (matrix-rotate-y! roll (degrees 90))
+    (matrix*! grip roll forward)
+    (set! (-> grip trans x) (meters 0.0))
+    (set! (-> grip trans y) (meters -0.15))
+    (set! (-> grip trans z) (meters -0.175))
+    grip))
+
+(define *jak2-sword-hand-matrix* *jak2-sword-grip-matrix*)
+(define *jak2-sword-back-matrix*
+  (let ((back (new 'static 'matrix))
+        (backZ (new 'stack-no-clear 'matrix))
+        (backX (new 'stack-no-clear 'matrix))
+        (backFlip (new 'stack-no-clear 'matrix)))
+    (matrix-rotate-z! backZ (degrees -40))
+    (matrix-rotate-x! backX (degrees 8))
+    (matrix*! back backX backZ)
+    (matrix-rotate-y! backFlip (degrees 180))
+    (matrix*! back backFlip back)
+    (set! (-> back trans z) (meters -0.25))
+    (set! (-> back trans x) (meters 0.1))
+    back))
+
+;; The root callback copies a complete matrix, including rotation/scale.
+;; Jak 2 cspace.param0 has a typed two-argument callback slot. The root
+;; evaluator also supplies param2; like the game's own cspace<-cspace!
+;; callback, this callback does not need that extra argument.
+(defun jak2-sword-root-matrix! ((out cspace) (unused transformq))
+  (when (and *target* (-> *target* node-list))
+    (let ((hand (cspace-by-name *target* *jak2-sword-joint-name*)))
+      (when hand
+        (matrix*! (-> out bone transform)
+                  *jak2-sword-grip-matrix*
+                  (-> hand bone transform)))))
+  (none))
+
+  (defun jak2-sheath-root-matrix! ((out cspace) (unused transformq))
+  (when (and *target* (-> *target* node-list))
+    (let ((chest (cspace-by-name *target* "chest")))
+      (when chest
+        (matrix*! (-> out bone transform)
+                  *jak2-sword-back-matrix*
+                  (-> chest bone transform)))))
+  (none))
+
+(defun attach-object-to-jak2-hand! ((obj process-drawable))
+  (cond
+    ((and obj (-> obj draw) (-> obj skel) (-> obj node-list))
+     (let ((root-node (-> obj node-list data 0)))
+       (set! (-> root-node param0)
+             (the-as (function cspace transformq none) jak2-sword-root-matrix!))
+       (set! (-> root-node param1) #f)
+       (set! (-> root-node param2) #f))
+     #t)
+    (else #f)))
+
+;; Called from the display-loop hook, after process updates. Both skeleton
+;; math passes are separate: evaluating Jak inside the root callback would
+;; overwrite shared scratch-frame data used for the sword's evaluation.
+(defun update-jak2-prop ((prop-name string) (joint-name string) (visible? symbol))
+  (let ((proc (and *target* (process-by-name prop-name *target*))))
+    (when proc
+      (let ((sword (the-as manipy proc)))
+        (when (and (-> sword draw) (-> sword skel) (-> sword node-list))
+          (cond
+            ((and visible?
+                  *target*
+                  (-> *target* draw)
+                  (-> *target* skel)
+                  (-> *target* node-list)
+                  (not (logtest? (-> *target* draw status)
+                                 (draw-control-status no-draw no-draw-temp)))
+                  (not (and *jak2-sword-hide-while-using-gun?*
+                            (using-gun? *target*))))
+             (let ((hand (cspace-by-name *target* joint-name)))
+               (cond
+                 (hand
+                  (logclear! (-> sword draw status) (draw-control-status no-draw))
+                  (vector<-cspace! (-> sword root trans) hand)
+                  ;; Match the lighting/fade fields copied by vanilla gun-post.
+                  (set! (-> sword draw light-index) (-> *target* draw light-index))
+                  (set! (-> sword draw color-mult quad) (-> *target* draw color-mult quad))
+                  (set! (-> sword draw color-emissive quad) (-> *target* draw color-emissive quad))
+                  (set! (-> sword draw force-fade) (-> *target* draw force-fade))
+                  (do-joint-math (-> sword draw) (-> sword node-list) (-> sword skel)))
+                 (else
+                  (logior! (-> sword draw status) (draw-control-status no-draw))))))
+            (else
+             (logior! (-> sword draw status) (draw-control-status no-draw))))))))
+  (none))
+
+(defun update-jak2-sword ()
+  (update-jak2-prop "sword" *jak2-sword-joint-name* *jak2-sword-visible?*)
+  (update-jak2-prop "sword-sheath" "chest" #t)
+  (none))
+
+(defun ensure-jak2-sheath! ()
+  (when (and *target* (-> *target* draw) (-> *target* node-list)
+             (not (process-by-name "sword-sheath" *target*)))
+    (let ((pp (process-spawn manipy
+                            :init manipy-init
+                            :to *target*
+                            :name "sword-sheath"
+                            (-> *target* root trans)
+                            (the-as entity-actor (-> *target* entity))
+                            *sword-sheath-sg*
+                            (the-as vector #f)
+                            0)))
+      (when pp
+        (let ((sheath (the-as manipy (ppointer->process pp))))
+          (when (and (-> sheath draw) (-> sheath skel) (-> sheath node-list))
+            (let ((root-node (-> sheath node-list data 0)))
+              (set! (-> root-node param0)
+                    (the-as (function cspace transformq none) jak2-sheath-root-matrix!))
+              (set! (-> root-node param1) #f)
+              (set! (-> root-node param2) #f))
+            (send-event sheath 'anim-mode 'still))))))
+  (none))
+
+(defun equip-jak2-sword! ()
+  (set! *jak2-sword-joint-name* "sk_rhand")
+  (set! *jak2-sword-grip-matrix* *jak2-sword-hand-matrix*)
+  (set! *jak2-sword-visible?* #t)
+  (when (and *target* (not (process-by-name "sword" *target*)) (-> *target* draw) (-> *target* node-list))
+    ;; Jak 2's manipy-init has FIVE arguments, unlike Jak 1's four.
+    ;; Jak 2 activation names are strings, not Jak 1's symbol names.
+    (let ((pp (process-spawn manipy
+                            :init manipy-init
+                            :to *target*
+                            :name "sword"
+                            (-> *target* root trans)
+                            (the-as entity-actor (-> *target* entity))
+                            *sword-sg*
+                            (the-as vector #f)
+                            0)))
+      (when pp
+        (let ((sword (the-as manipy (ppointer->process pp))))
+          (when (attach-object-to-jak2-hand! sword)
+            (set! *jak2-sword-handle* (process->handle sword))
+            (set! *jak2-sword-visible?* #t)
+            (send-event sword 'anim-mode 'still)
+            (none))))))
+  (none))
+
+(defun unequip-jak2-sword! ()
+  (set! *jak2-sword-joint-name* "chest")
+  (set! *jak2-sword-grip-matrix* *jak2-sword-back-matrix*)
+  (set! *jak2-sword-visible?* #t)
+  (none))
+
+(defun initialize-jak2-sword! ()
+(when (and *target*
+            (= *master-mode* 'game)
+            (not (movie?))
+            (-> *target* draw)
+            (-> *target* skel)
+            (-> *target* node-list)
+            (not (focus-test? *target* dead))
+            (!= (-> *target* pid) *jak2-sword-initialized-pid*))
+  (set! *jak2-sword-initialized-pid* (-> *target* pid))
+  (set! *jak2-sword-r3-armed?* #f)
+  (set! *jak2-sword-r3-used?* #f)
+  (set! *jak2-sword-pov-request?* #f)
+  (ensure-jak2-sheath!)
+  (equip-jak2-sword!)
+  (unequip-jak2-sword!))
+(none))
+
+(defun handle-jak2-sword-input ()
+  (cond
+    ((not (and *target*
+               (= *master-mode* 'game)
+               (not (paused?))
+               (not (movie?))
+               (-> *target* control)
+               (not (focus-test? *target* dead))
+               (= (-> *target* cam-user-mode) 'normal)))
+     (set! *jak2-sword-r3-armed?* #f)
+     (set! *jak2-sword-r3-used?* #f)
+     (set! *jak2-sword-pov-request?* #f))
+    (else
+     (let* ((pad (-> *target* control cpad number))
+            (held (logtest? (-> *cpad-list* cpads pad button0-shadow-abs 0)
+                            (pad-buttons r3))))
+       (when (cpad-pressed? pad r3)
+         (set! *jak2-sword-r3-armed?* #t)
+         (set! *jak2-sword-r3-used?* #f)
+         (set! *jak2-sword-pov-request?* #f))
+
+       (when (and *jak2-sword-r3-armed?* held)
+         (when (cpad-hold? pad up down)
+           (set! *jak2-sword-r3-used?* #t))
+         (cond
+           ((cpad-pressed? pad down)
+            (set! *jak2-sword-r3-used?* #t)
+            (unequip-jak2-sword!))
+           ((cpad-pressed? pad up)
+            (set! *jak2-sword-r3-used?* #t)
+            (equip-jak2-sword!))))
+
+       (when (and *jak2-sword-r3-armed?* (not held))
+         (when (and (not *jak2-sword-r3-used?*)
+                    (not (cpad-hold? pad up down)))
+           (set! *jak2-sword-pov-request?* #t))
+         (set! *jak2-sword-r3-armed?* #f)
+         (set! *jak2-sword-r3-used?* #f)))))
+  (none))

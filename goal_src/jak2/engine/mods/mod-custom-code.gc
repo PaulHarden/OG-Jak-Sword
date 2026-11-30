@@ -22,6 +22,9 @@
     ;;;;;;;;;;;;;;;;;;;;;;;;;;
 
     (defun runs-every-frame ()
+      (initialize-jak2-sword!)
+      (handle-jak2-sword-input)
+      (update-jak2-sword)
       ;; (increase-power-cell-by-one) This is a call to increase-power-cell-by-one defined in mod-common-functions.gc
 
       ;; Sample code to turn jak pink whenever he's doing the jetboard hover glitch

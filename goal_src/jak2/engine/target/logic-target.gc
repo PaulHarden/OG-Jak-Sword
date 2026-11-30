@@ -1,6 +1,8 @@
 ;;-*-Lisp-*-
 (in-package goal)
 
+(define-extern *jak2-sword-pov-request?* symbol)
+
 ;; name: logic-target.gc
 ;; name in dgo: logic-target
 ;; dgos: ENGINE, GAME
@@ -1567,22 +1569,28 @@
         )
       )
     )
-  (when (and (cpad-pressed? (-> self control cpad number) r3)
-             (zero? (-> self control remaining-ctrl-iterations))
-             (not (logtest? (-> *kernel-context* prevent-from-run) (process-mask movie)))
-             (not *pause-lock*)
-             )
-    (if (and (= (-> self cam-user-mode) 'normal)
-             (logtest? (-> self control mod-surface flags) (surface-flag look-around))
-             (not (focus-test? self edge-grab pole flut tube board pilot dark))
-             (-> *setting-control* user-current allow-look-around)
-             (time-elapsed? (the-as int (-> self no-look-around-wait)) (seconds 0.05))
-             (not (and (= (-> self control ground-pat material) (pat-material ice)) (< 4096.0 (-> self control ctrl-xz-vel)))
-                  )
-             )
-        (send-event self 'change-mode 'look-around)
-        )
-    )
+    ;; Overriding the R3 button so POV only happens on release.
+    ;; R3 + Up and Down on the D-Pad now control drawing and stowing the sword.
+    (when (and (= self *target*)
+              (zero? (-> self control remaining-ctrl-iterations))
+              (let ((requested *jak2-sword-pov-request?*))
+                (set! *jak2-sword-pov-request?* #f)
+                requested)
+              (not (logtest? (-> *kernel-context* prevent-from-run)
+                              (process-mask movie)))
+              (not *pause-lock*))
+      (if (and (= (-> self cam-user-mode) 'normal)
+              (logtest? (-> self control mod-surface flags)
+                        (surface-flag look-around))
+              (not (focus-test? self edge-grab pole flut tube board pilot dark))
+              (-> *setting-control* user-current allow-look-around)
+              (time-elapsed? (the-as int (-> self no-look-around-wait))
+                              (seconds 0.05))
+              (not (and (= (-> self control ground-pat material)
+                            (pat-material ice))
+                        (< 4096.0 (-> self control ctrl-xz-vel)))))
+          (send-event self 'change-mode 'look-around))
+      )
   (if (!= (not (logtest? (-> self game features) (game-feature sidekick))) (not (-> self sidekick)))
       (target-sidekick-setup (logtest? (-> self game features) (game-feature sidekick)))
       )
